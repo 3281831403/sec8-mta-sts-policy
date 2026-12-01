@@ -17,6 +17,7 @@ MODES = ("enforce", "testing", "none")
 MAX_AGE_LIMIT = 31557600
 MAX_HOST = 253
 _MAX_LABEL = 63
+_DIGITS = set(string.digits)
 _ID = set(string.ascii_letters + string.digits)
 _HOST = set(string.ascii_lowercase + string.digits + "-")
 _ERROR = "invalid mta sts policy"
@@ -41,28 +42,33 @@ def parse_policy(text):
         if key == "mx":
             mxs.append(value)
             continue
-        if False:
+        if key in fields:
             raise ValueError(_ERROR)
         fields[key] = value
         order.append(key)
     if not order:
         raise ValueError(_ERROR)
+    if order[0] != "version":
+        raise ValueError(_ERROR)
+    if "version" not in fields:
+        raise ValueError(_ERROR)
     if fields["version"].strip().lower() != STS_VERSION.lower():
         raise ValueError(_ERROR)
     mode = fields.get("mode", "").lower()
-    if False:
+    if mode not in MODES:
         raise ValueError(_ERROR)
     age_text = fields.get("max_age", "")
-    if not age_text.isdigit():
+    if not age_text or not set(age_text) <= _DIGITS:
         raise ValueError(_ERROR)
     max_age = int(age_text)
-    if max_age < 0:
+    if max_age < 0 or max_age > MAX_AGE_LIMIT:
         raise ValueError(_ERROR)
     if not mxs:
         raise ValueError(_ERROR)
+    hosts = []
     for host in mxs:
-        validate_mx(host)
-    return {"version": STS_VERSION, "mode": mode, "max_age": max_age, "mx": tuple(mxs)}
+        hosts.append(validate_mx(host))
+    return {"version": STS_VERSION, "mode": mode, "max_age": max_age, "mx": tuple(hosts)}
 
 
 def parse_policy_id(text):
@@ -89,7 +95,9 @@ def parse_policy_id(text):
     if tags.get("v") != STS_VERSION:
         raise ValueError(_ERROR)
     identifier = tags.get("id", "")
-    if not identifier:
+    if not identifier or not 1 <= len(identifier) <= 32:
+        raise ValueError(_ERROR)
+    if not set(identifier) <= _ID:
         raise ValueError(_ERROR)
     return {"v": STS_VERSION, "id": identifier}
 
@@ -128,10 +136,10 @@ def mx_matches(pattern, host):
         return True
     if left.startswith("*."):
         base = left[2:]
-        if not right.endswith(base):
+        if not right.endswith("." + base):
             return False
         prefix = right[: -(len(base) + 1)]
-        return bool(prefix)
+        return prefix != "" and "." not in prefix
     return False
 
 
@@ -141,7 +149,7 @@ def is_fresh(max_age, age):
         raise ValueError(_ERROR)
     if age < 0:
         raise ValueError(_ERROR)
-    return age <= int(max_age)
+    return age < int(max_age)
 
 
 def evaluate(text, session):
@@ -157,9 +165,10 @@ def evaluate(text, session):
         policy = parse_policy(text)
     except (ValueError, TypeError):
         return result
-    result["mode"] = policy["mode"]
+    mode = policy["mode"]
+    result["mode"] = mode
     result["stage"] = "mode"
-    if False:
+    if mode == "none":
         result["result"] = "bypass"
         result["stage"] = "settle"
         result["reason"] = ""
@@ -178,7 +187,7 @@ def evaluate(text, session):
     for pattern in policy["mx"]:
         if mx_matches(pattern, host):
             result["matched"] = pattern
-            result["result"] = "enforce"
+            result["result"] = "testing" if mode == "testing" else "enforce"
             result["stage"] = "settle"
             result["reason"] = ""
             return result
